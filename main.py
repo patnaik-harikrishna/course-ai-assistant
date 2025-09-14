@@ -13,13 +13,24 @@ from llama_index.core.query_engine import RetrieverQueryEngine
 from llama_index.llms.openai import OpenAI
 from prompts import software_courses_prompt
 
+# --- Added for Llama local model support ---
+MODEL_TYPE = os.getenv("MODEL_TYPE", "openai")  # Set to 'llama' to use local model
+LLAMA_MODEL_PATH = os.getenv("LLAMA_MODEL_PATH", "./models/llama-2-7b-chat.gguf")  # Update path as needed
+llama_llm = None
+if MODEL_TYPE == "llama":
+    try:
+        from llama_cpp import Llama
+        llama_llm = Llama(model_path=LLAMA_MODEL_PATH)
+    except ImportError:
+        raise ImportError("llama-cpp-python is not installed. Run 'pip install llama-cpp-python'.")
+
 # Load environment variables
 load_dotenv()
 openai_key = os.getenv("OPENAI_API_KEY")
-if not openai_key:
-    raise ValueError("OPENAI_API_KEY not found in environment variables")
-
-os.environ["OPENAI_API_KEY"] = openai_key
+if MODEL_TYPE == "openai":
+    if not openai_key:
+        raise ValueError("OPENAI_API_KEY not found in environment variables")
+    os.environ["OPENAI_API_KEY"] = openai_key
 
 # ------------------------
 # Lifespan startup handler
@@ -102,9 +113,23 @@ async def ask_question(request: QueryRequest):
         contexts = [node.get_content() for node in nodes]
         prompt = software_courses_prompt
 
+        # --- Model selection logic ---
+        if MODEL_TYPE == "openai":
+            llm_instance = OpenAI(temperature=0)
+        elif MODEL_TYPE == "llama":
+            class LlamaIndexLLM:
+                def __init__(self, llama_llm):
+                    self.llama_llm = llama_llm
+                def __call__(self, prompt, **kwargs):
+                    output = self.llama_llm(prompt)
+                    return {'choices': [{'text': output['choices'][0]['text']}]}  # mimic OpenAI response
+            llm_instance = LlamaIndexLLM(llama_llm)
+        else:
+            raise ValueError(f"Unknown MODEL_TYPE: {MODEL_TYPE}")
+
         query_engine = RetrieverQueryEngine.from_args(
             retriever=retriever,
-            llm=OpenAI(temperature=0),
+            llm=llm_instance,
             text_qa_template=prompt
         )
 
